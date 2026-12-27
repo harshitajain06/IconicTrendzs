@@ -18,7 +18,8 @@ export const protect = async (req: Request, res: Response, next: NextFunction) =
         // First login → create DB user ( if webhook fails )
         if (!user) {
             const clerkUser = await clerkClient.users.getUser(userId);
-            const email = clerkUser.emailAddresses?.[0]?.emailAddress;
+            const emailAddress = clerkUser.primaryEmailAddress ?? clerkUser.emailAddresses?.[0];
+            const email = emailAddress?.emailAddress;
 
             if (!email) {
                 return res.status(401).json({
@@ -27,11 +28,27 @@ export const protect = async (req: Request, res: Response, next: NextFunction) =
                 });
             }
 
-            user = await User.create({
-                name: `${clerkUser.firstName || ""} ${clerkUser.lastName || ""}`.trim() || "User",
-                email,
-                clerkId: userId,
-            });
+            // Same person signed up again (e.g. deleted in Clerk, record still here):
+            // move the existing record to the new Clerk ID. Verified emails only,
+            // otherwise anyone could claim another person's record.
+            const existing = await User.findOne({ email });
+
+            if (existing) {
+                if (emailAddress?.verification?.status !== "verified") {
+                    return res.status(401).json({
+                        success: false,
+                        message: "Email not verified",
+                    });
+                }
+                existing.clerkId = userId;
+                user = await existing.save();
+            } else {
+                user = await User.create({
+                    name: `${clerkUser.firstName || ""} ${clerkUser.lastName || ""}`.trim() || "User",
+                    email,
+                    clerkId: userId,
+                });
+            }
         }
 
         req.user = user;
